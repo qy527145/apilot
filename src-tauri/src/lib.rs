@@ -31,6 +31,10 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .setup(|app| {
             // setup 跑在主线程、tokio runtime 之外，block_on 是安全的。
             let handle = app.handle().clone();

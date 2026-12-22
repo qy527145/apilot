@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::State;
+use tauri_plugin_autostart::ManagerExt;
 
 use crate::commands::takeover::restart_codex_daemon;
 use crate::config::settings::ModelPolicy;
 use crate::config::AppSettings;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::shell::AppShell;
 use crate::takeover::clients::{self, ClientId};
 
@@ -37,17 +38,38 @@ pub fn app_info(shell: State<'_, Arc<AppShell>>) -> AppInfo {
 }
 
 #[tauri::command]
-pub fn get_settings(shell: State<'_, Arc<AppShell>>) -> AppSettings {
-    shell.settings().as_ref().clone()
+pub fn get_settings(app: tauri::AppHandle, shell: State<'_, Arc<AppShell>>) -> AppSettings {
+    let mut settings = shell.settings().as_ref().clone();
+    // 开机自启动的真实状态在操作系统里（注册表 / LaunchAgent / autostart 目录）：
+    // 用户可能从任务管理器手动关掉了，这里以实际状态为准，免得界面显示「开着」实际没开。
+    match app.autolaunch().is_enabled() {
+        Ok(enabled) => settings.autostart_app = enabled,
+        Err(e) => tracing::warn!("读取开机自启动状态失败: {e}"),
+    }
+    settings
 }
 
 #[tauri::command]
 pub async fn update_settings(
+    app: tauri::AppHandle,
     shell: State<'_, Arc<AppShell>>,
     settings: AppSettings,
 ) -> AppResult<AppSettings> {
     let next = settings.normalized();
     let before = shell.settings();
+
+    // 开机自启动先落到系统里；失败就整次保存失败，不能界面显示已开、系统里却没有。
+    if before.autostart_app != next.autostart_app {
+        let manager = app.autolaunch();
+        let result = if next.autostart_app {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
+        if let Err(e) = result {
+            return Err(AppError::msg(format!("设置开机自启动失败: {e}")));
+        }
+    }
 
     let rebind = crate::gateway::server::needs_rebind(
         &before,

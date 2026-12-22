@@ -149,6 +149,18 @@ export default function SettingsPage() {
               </div>
               <div className="flex items-center justify-between rounded-md border px-3 py-2">
                 <div>
+                  <Label>开机时自动启动 Apilot</Label>
+                  <p className="text-muted-foreground text-xs">
+                    登录系统后自动打开 Apilot；是否同时开启网关由上一项决定。
+                  </p>
+                </div>
+                <Switch
+                  checked={form.autostart_app}
+                  onCheckedChange={(v) => set("autostart_app", v)}
+                />
+              </div>
+              <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                <div>
                   <Label>允许局域网访问</Label>
                   <p className="text-muted-foreground text-xs">
                     关闭时只绑定本机（127.0.0.1），同一局域网内的其他设备连不上。

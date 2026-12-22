@@ -320,6 +320,8 @@ export interface AppSettings {
   listen_host: string;
   listen_port: number;
   autostart_gateway: boolean;
+  /** 登录系统时自动启动 Apilot。真实状态以操作系统启动项为准。 */
+  autostart_app: boolean;
   /** 局域网访问。默认关 —— 关着只绑回环。 */
   allow_lan: boolean;
   /**

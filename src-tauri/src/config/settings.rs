@@ -457,6 +457,10 @@ pub struct AppSettings {
     pub listen_port: u16,
     /// 应用启动时自动拉起网关。
     pub autostart_gateway: bool,
+    /// 登录系统时自动启动 Apilot（写注册表 Run / LaunchAgent / XDG autostart）。
+    /// 真正的状态以操作系统里的启动项为准，命令层读取时会用实际值覆盖它。
+    #[serde(default)]
+    pub autostart_app: bool,
 
     /// 局域网访问。默认关 —— 关着只绑回环，别的机器连不上。
     ///
@@ -769,6 +773,7 @@ impl Default for AppSettings {
             listen_host: "127.0.0.1".to_string(),
             listen_port: DEFAULT_PORT,
             autostart_gateway: true,
+            autostart_app: false,
             allow_lan: false,           // 默认只服务本机
             allow_browser_origins: true, // 公网网页客户端指向本机是最常见的用法
 

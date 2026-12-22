@@ -155,8 +155,38 @@ pub fn is_title_request(body: &Value, has_tools: bool) -> bool {
 }
 
 /// 回复里是不是裹着真问题的那层标签。清洗之前就看 —— 标签正是要被删掉的东西。
+///
+/// 不能只认「整段以 `<session>` 开头」：Claude Code 2.1.353 起在它前面加了
+/// `<tools-used-before-summary>…</tools-used-before-summary>`，于是原来那条判据
+/// 完全失效 —— 起标题任务被当成普通旁路，标题回落成指令原文那句
+/// "Write the title in the predominant language…"。先跳过开头的其它标签块再认。
 fn names_the_session(blocks: &[&str]) -> bool {
-    blocks.iter().any(|t| t.trim_start().starts_with("<session>"))
+    blocks.iter().any(|t| starts_with_session_block(t))
+}
+
+/// 跳过开头若干个完整的 `<tag>…</tag>` 块，看剩下的正文是不是从 `<session>` 开始。
+fn starts_with_session_block(text: &str) -> bool {
+    let mut rest = text.trim_start();
+    loop {
+        if rest.starts_with("<session>") {
+            return true;
+        }
+        let Some(after) = rest.strip_prefix('<') else {
+            return false;
+        };
+        let name: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if name.is_empty() {
+            return false;
+        }
+        let close = format!("</{name}>");
+        let Some(at) = after.find(&close) else {
+            return false;
+        };
+        rest = after[at + close.len()..].trim_start();
+    }
 }
 
 /// 从起标题任务的回复里取出标题。
@@ -744,6 +774,42 @@ mod tests {
                     &serde_json::to_vec(&body).unwrap());
         assert!(t.title_request);
         assert_eq!(t.title, None, "起标题请求本身不提供「第一句话」标题");
+    }
+
+    #[test]
+    fn a_title_request_with_a_leading_tools_tag_is_still_recognized() {
+        // 实测 Claude Code 2.1.353（request 2fd0e362）：起标题消息前多了
+        // `<tools-used-before-summary>` 块，原来「必须以 <session> 开头」的判据失效，
+        // 结果标题被存成了那句英文指令。
+        let text = "<tools-used-before-summary>unreadable-tools-used-before-summary</tools-used-before-summary>\n\
+                    <session>\n关于抓包，如果应用做了ssl pinning，是不是完全没办法抓了\n</session>\n\n\
+                    Write the title in the predominant language of the session — a stray word or code token in another language doesn't change it.";
+        let body = json!({
+            "tools": [],
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": text }] }],
+        });
+        assert!(is_title_request(&body, false));
+        assert_eq!(first_user_line(&body), None, "不能把指令原文当标题");
+
+        let t = tag(&headers(&[("x-claude-code-session-id", "s")]), "/v1/messages",
+                    &serde_json::to_vec(&body).unwrap());
+        assert!(t.title_request);
+        assert_eq!(t.title, None);
+    }
+
+    #[test]
+    fn a_leading_unknown_tag_does_not_hide_the_real_question() {
+        // 主线里夹着别的标签块是常态：跳过块是为了认出 <session>，不是为了吞正文。
+        let body = json!({
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "text",
+                    "text": "<system-reminder>\n# gitStatus\n</system-reminder>\n帮我分析一下请求链路"
+                }],
+            }],
+        });
+        assert_eq!(first_user_line(&body).as_deref(), Some("帮我分析一下请求链路"));
     }
 
     #[test]
