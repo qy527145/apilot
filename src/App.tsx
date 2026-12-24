@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { Sidebar } from "@/components/layout/Sidebar";
+import { UpdateNotice } from "@/components/layout/UpdateNotice";
 import { VIEW_STORAGE_KEY, normalizeView, type ViewKey } from "@/components/layout/nav";
+import { initUpdater } from "@/lib/updater";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -65,6 +67,9 @@ function Shell() {
     localStorage.setItem(VIEW_STORAGE_KEY, view);
   }, [view]);
 
+  // 更新进度是全局的（顶部提示条与设置页共用），只在这里订阅一次。
+  useEffect(() => initUpdater(), []);
+
   // 切页先过一道未保存检查。挡住的是「离开当前页」这个动作本身，
   // 所以放在这里而不是各页面里 —— 页面自己不知道用户要去哪。
   const selectView = (next: ViewKey) => {
@@ -102,17 +107,21 @@ function Shell() {
         version={info?.version}
         running={gateway?.running}
       />
-      <main className="min-w-0 flex-1">
-        {view === "overview" && <OverviewPage onNavigate={selectView} />}
-        {view === "clients" && <ClientsPage onNavigate={selectView} />}
-        {view === "providers" && <ProvidersPage />}
-        {view === "modelrouting" && <ModelRoutingPage onNavigate={selectView} />}
-        {view === "samples" && <SamplesPage />}
-        {view === "traffic" && <TrafficPage />}
-        {view === "tools" && <ToolsPage />}
-        {view === "billing" && <BillingPage />}
-        {view === "cache" && <CachePage />}
-        {view === "settings" && <SettingsPage />}
+      <main className="flex min-w-0 flex-1 flex-col">
+        {/* 有新版时才出现；不占高度、不挡内容，页面自己铺满剩下的空间。 */}
+        <UpdateNotice />
+        <div className="min-h-0 min-w-0 flex-1">
+          {view === "overview" && <OverviewPage onNavigate={selectView} />}
+          {view === "clients" && <ClientsPage onNavigate={selectView} />}
+          {view === "providers" && <ProvidersPage />}
+          {view === "modelrouting" && <ModelRoutingPage onNavigate={selectView} />}
+          {view === "samples" && <SamplesPage />}
+          {view === "traffic" && <TrafficPage />}
+          {view === "tools" && <ToolsPage />}
+          {view === "billing" && <BillingPage />}
+          {view === "cache" && <CachePage />}
+          {view === "settings" && <SettingsPage />}
+        </div>
       </main>
 
       <Dialog

@@ -26,6 +26,7 @@ Apilot 把这一层收拢到本地网关里，并提供界面管理。
 | **提示缓存** | 跨协议转 Anthropic 时自动补 `cache_control` 断点（直通不碰），统计页显示上游提示缓存命中率与真实节省金额。 |
 | **请求 / 响应改写** | 设置里可写 JS 脚本（QuickJS 沙箱、超时与内存上限）：改 temperature、注入 system、脱敏响应等。任何脚本错误都按「不改写」处理，绝不让请求失败。非流式吃完整响应；流式另有**逐增量脚本**：每解出一个 delta 调一次、改完立即下发，首字延迟不变（代价是脚本看不到完整回答，文本增量可能把一个词切成两半）。 |
 | **响应缓存** | 可选的确定性请求缓存，统计命中率与节省费用。 |
+| **应用更新** | 启动时查一次 GitHub Release（直连不通时并发走 gh-proxy 等加速站），顶部挂一条提示；点一下就下载安装包、按 Release 里的 `SHA256SUMS` 校验后安装并自动重启。不会自动下载或静默安装。 |
 
 ## 快速开始
 
@@ -168,10 +169,13 @@ brew install llvm makensis     # clang-cl / llvm-rc / lld-link 与 NSIS 的 make
 
 | 触发方式 | 结果 |
 |---|---|
-| 推 tag `v0.2.0` | macOS dmg / Linux deb+rpm+AppImage / Windows msi+nsis，挂到一个**草稿** Release，需手动点一下发布 |
-| 手动 dispatch | 只作为 workflow artifact，供下载自取 |
+| 推 tag `v0.2.0` | macOS dmg / Linux deb / Windows nsis，发布一份**正式** Release（附 `SHA256SUMS`）。应用内「检查更新」只认正式 Release，这就是它的来源 |
+| 手动 dispatch（默认 `dry-run`） | 只作为 workflow artifact，供下载自取；tag 填 `v0.2.0` 则按它发版 |
 
-版本号必须四处一致（tag、`tauri.conf.json`、`Cargo.toml`、`package.json`），不一致会在编译前就失败 ——
+Release 正文由提交标题生成（只收 `feat` / `fix` / `perf`），应用里的「更新内容」读的就是它；
+要写得更细就加一份 `docs/releases/vX.Y.Z.md`，脚本会优先用它。
+
+版本号必须四处一致（tag、`tauri.conf.json`、`Cargo.toml`、`package.json`，另核 `Cargo.lock`），不一致会在编译前就失败 ——
 安装包文件名取自 `tauri.conf.json`，对不上就会得到一个「标签与文件名互相矛盾」的 Release。
 
 四处一起改用 [scripts/upgrade.mjs](scripts/upgrade.mjs)：

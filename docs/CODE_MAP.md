@@ -55,6 +55,7 @@
 | `billing/` | 859 | `engine.rs::settle`（唯一结算公式） |
 | `catalog/` | 686 | 上游模型目录（价格 + 能力） |
 | `replay.rs` | 445 | 请求回放 / A-B 对比 |
+| `update/` | 1268 | `mod.rs`（查 Release / 下载 / SHA256 校验 / 平台安装）→ `mirrors.rs`（GitHub 加速站与并发抢源） |
 | `fingerprint/` | 3578 | `mod.rs`（引擎/远端）→ `codec.rs`（检测器解码）→ `ranker.rs` → `local.rs` |
 | `codex/` | 378 | 发给 Codex 的模型目录 |
 | `shell.rs` | 338 | `AppShell`：全部共享状态的装配与热重载 |
@@ -320,6 +321,23 @@ Anthropic 的 `input_tokens` 本就不含缓存；OpenAI 与 Responses 的 `prom
 
 ---
 
+### `update/` — 应用自更新
+
+查 `/repos/<REPO>/releases/latest` → 按扩展名 + 架构挑本机安装包 → 下载 → 按 Release 里的
+`SHA256SUMS` 校验 → 交给平台安装。**不走 `tauri-plugin-updater`**：Release 里放的是安装包
+（`.exe` / `.dmg` / `.deb`），不是更新器要的签名归档。
+
+| 文件 | 内容 |
+|---|---|
+| `mod.rs` | `check` / `download` / `verify` / `install`、版本比较（预发布比同号正式版小）、安装包挑选（x86 标记反向排除）、平台安装（Windows NSIS `/S`；macOS dmg 挂载 + `ditto`；Linux `pkexec dpkg -i`）。替换正在运行的程序文件都排到**本进程退出之后**（`spawn_after_exit`） |
+| `mirrors.rs` | `GITHUB_ACCELS`（官方 + gh-proxy 等前缀镜像）、候选展开、**并发抢响应头**（官方超时不拖累镜像）、按组记住上次成功的源。客户端复用 `upstream::client::resolve_global` + `build_with`，代理规则与网关出站一致 |
+
+两个开关在 `AppSettings`：`auto_check_update`（默认开，只提示不自动装）、`use_github_mirror`
+（默认开）。发布侧必须提供 `SHA256SUMS` 与不带 `--draft` 的正式 Release，见
+[.github/workflows/build-installers.yml](../.github/workflows/build-installers.yml)。
+
+---
+
 ### `codex/` — 发给客户端的模型目录
 
 上游目录（上面那个 `catalog/`）是**收进来**的：价格、能力。这里是**发出去**的：
@@ -579,6 +597,7 @@ apilot://stream            → StreamEvent      （流式请求的实时事件�
 | `models.rs` | 8 | 模型视角：`list_model_catalog` / `list_model_options`、`get_model_policy`（模型替换，与 `app.rs` 的 `set_model_policy` 一对）、`upsert_model_policy` / `reset_model_policy` / `switch_model_channel`（每模型选渠道）、`set_model_candidates`、`probe_model_candidates` |
 | `logs.rs` | 11 | `query_logs`、`list_log_facets`（筛选下拉的候选值）、`get_request_detail`、`clear_logs` / `delete_log`（只清明细与捕获，不动 `usage_hourly`；单条删除只是多一个 `request_id` 条件）、会话相关命令 |
 | `replay.rs` | 1 | `replay_request`：把捕获的请求重发到指定渠道 / 模型。**不写日志、不计费** |
+| `update.rs` | 3 | `check_update`（查 `/releases/latest`）、`apply_update`（查 → 下 → 校验 → 装 → 退出重启，进度推 `apilot://update-progress`）、`cancel_update_download`。启动后的自动检查在 `lib.rs`，只发 `apilot://update-available` 事件 |
 | `fingerprint.rs` | 14 | `detect_model_fingerprint`（默认并行 3 条挑战，可手动指定/切串行；逐条推 `apilot://fingerprint` 进度；官方排名 + 本地证据 + 结论，落一条检测记录）、`fingerprint_library_info` / `list_fingerprint_challenges` / `update_fingerprint_library` / `reset_fingerprint_library`、检测记录的 `list_fingerprint_detections` / `get_fingerprint_detection` / `retry_fingerprint_attempt` / `delete_fingerprint_detection`、本地样本的 `list_fingerprint_labels` / `list_fingerprint_samples` / `add_fingerprint_samples` / `delete_fingerprint_sample` / `delete_fingerprint_label`。检测走 `oneshot`，**不写日志、不计费、不查缓存** |
 
 **命令注册**：全部在 `lib.rs` 的 `generate_handler!` 里，用**完整路径**。

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, FolderOpen, Save } from "lucide-react";
+import { AlertTriangle, Download, FolderOpen, Save } from "lucide-react";
 import { toast } from "sonner";
 
 import { ErrorState } from "@/components/common/StatCard";
@@ -22,6 +22,14 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { qk, useAppInfo, useSettings } from "@/hooks/queries";
 import { api, type AppSettings, type ProxyMode } from "@/lib/api";
+import {
+  cancelUpdate,
+  checkNow,
+  percent,
+  startUpdate,
+  updating,
+  useUpdater,
+} from "@/lib/updater";
 
 const PROXY_MODE_LABEL: Record<ProxyMode, string> = {
   system: "跟随环境变量",
@@ -41,6 +49,23 @@ export default function SettingsPage() {
   const { data, isLoading, isError, refetch } = useSettings();
   const { data: info } = useAppInfo();
   const [form, setForm] = useState<AppSettings | null>(null);
+  const { available, phase } = useUpdater();
+  const [checking, setChecking] = useState(false);
+
+  const check = async () => {
+    setChecking(true);
+    try {
+      const outcome = await checkNow();
+      // 失败时 `call` 已经弹过 toast，这里只处理「查到了」与「已是最新」。
+      if (outcome.ok) {
+        toast.success(
+          outcome.release ? `发现新版本 ${outcome.release.version}` : "已经是最新版本",
+        );
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
 
   useEffect(() => {
     if (data) setForm(data);
@@ -541,6 +566,86 @@ export default function SettingsPage() {
                   或 <code>[]</code>（丢弃这条）。
                 </p>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex-row items-center justify-between">
+              <CardTitle className="text-sm">应用更新</CardTitle>
+              <span className="text-muted-foreground font-mono text-xs">
+                v{info?.version ?? "—"}
+              </span>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                <div>
+                  <Label>启动时自动检查更新</Label>
+                  <p className="text-muted-foreground text-xs">
+                    启动后查一次 GitHub Release，查到新版只在顶部挂一条提示，
+                    不会自己下载或安装。
+                  </p>
+                </div>
+                <Switch
+                  checked={form.auto_check_update}
+                  onCheckedChange={(v) => set("auto_check_update", v)}
+                />
+              </div>
+              <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                <div>
+                  <Label>使用 GitHub 镜像</Label>
+                  <p className="text-muted-foreground text-xs">
+                    直连 api.github.com 经常整段不通时，并发尝试 gh-proxy 等加速站
+                    （只转发 GitHub 地址）。关掉只走官方源。
+                  </p>
+                </div>
+                <Switch
+                  checked={form.use_github_mirror}
+                  onCheckedChange={(v) => set("use_github_mirror", v)}
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={checking || updating(phase)}
+                  onClick={() => void check()}
+                >
+                  {checking ? "检查中…" : "检查更新"}
+                </Button>
+                {available && !updating(phase) && (
+                  <Button size="sm" onClick={() => void startUpdate()}>
+                    <Download className="size-4" />
+                    下载并安装 v{available.version}
+                  </Button>
+                )}
+                {phase.kind === "downloading" && (
+                  <>
+                    <span className="text-muted-foreground text-xs tabular-nums">
+                      {percent(phase) === null
+                        ? `已下载 ${(phase.done / 1024 / 1024).toFixed(1)} MB`
+                        : `下载中 ${percent(phase)}% · ${(phase.done / 1024 / 1024).toFixed(1)} / ${((phase.total ?? 0) / 1024 / 1024).toFixed(1)} MB`}
+                    </span>
+                    <Button variant="ghost" size="sm" onClick={() => void cancelUpdate()}>
+                      取消
+                    </Button>
+                  </>
+                )}
+                {phase.kind === "installing" && (
+                  <span className="text-muted-foreground text-xs">正在安装…</span>
+                )}
+                {phase.kind === "restarting" && (
+                  <span className="text-muted-foreground text-xs">
+                    正在重启，装完会自动重开 Apilot
+                  </span>
+                )}
+              </div>
+              {available && (
+                <p className="text-muted-foreground text-xs">
+                  新版本 {available.version}（{available.asset_name}，
+                  {(available.asset_size / 1024 / 1024).toFixed(1)} MB）。
+                  下载完会按 Release 里的 SHA256SUMS 校验，对不上就不安装。
+                </p>
+              )}
             </CardContent>
           </Card>
 

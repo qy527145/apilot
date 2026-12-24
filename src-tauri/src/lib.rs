@@ -17,12 +17,13 @@ mod shell;
 mod storage;
 mod takeover;
 mod traffic;
+mod update;
 mod upstream;
 mod util;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use shell::AppShell;
 
@@ -35,6 +36,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        .manage(commands::update::DownloadState::default())
         .setup(|app| {
             // setup 跑在主线程、tokio runtime 之外，block_on 是安全的。
             let handle = app.handle().clone();
@@ -77,6 +79,24 @@ pub fn run() {
                 });
             }
 
+            // 启动后顺手查一次新版本。延后一会儿再查：启动那一瞬要建窗口、起网关、
+            // 读配置，抢网络没有意义。查不到（断网、镜像都挂、仓库还没发过 Release）
+            // 就静默算了 —— 用户没在做「检查更新」，不该看到一条报错。
+            let update_handle = app.handle().clone();
+            let update_shell = shell.clone();
+            tauri::async_runtime::spawn(async move {
+                if !update_shell.settings().auto_check_update {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                let settings = update_shell.settings().as_ref().clone();
+                if let Ok(info) = update::check(env!("CARGO_PKG_VERSION"), &settings).await {
+                    if !info.asset_name.is_empty() {
+                        let _ = update_handle.emit(commands::update::UPDATE_AVAILABLE, &info);
+                    }
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -87,6 +107,10 @@ pub fn run() {
             commands::app::set_model_policy,
             commands::app::validate_model_script,
             commands::app::validate_rewrite_script,
+            // --- 应用更新 ---
+            commands::update::check_update,
+            commands::update::apply_update,
+            commands::update::cancel_update_download,
             // --- 网关 ---
             commands::gateway::gateway_start,
             commands::gateway::gateway_stop,

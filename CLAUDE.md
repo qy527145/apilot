@@ -16,7 +16,7 @@ MSVC 的 `link.exe`），直接运行：
 
 ```bash
 cd src-tauri
-cargo test                     # 1174 个测试
+cargo test                     # 1230 个测试
 cargo check --all-targets      # 期望零警告
 cargo build
 ```
@@ -30,10 +30,16 @@ cargo build
 macOS 与 Linux 的包只能在各自系统上构建。**`tauri.conf.json` 的 `beforeBuildCommand` 必须指向
 `build:web`——指向 `build` 会自我递归。**
 
-CI 打包在 [.github/workflows/build-installers.yml](.github/workflows/build-installers.yml)：推 `v*` 标签或手动触发，
+CI 在 [.github/workflows/build-installers.yml](.github/workflows/build-installers.yml)：推 `v*` 标签或手动触发，
 三平台各自在目标系统的 runner 上**本机**打包（不涉及交叉编译）。**版本号必须四处一致**
-（tag / `tauri.conf.json` / `Cargo.toml` / `package.json`），不一致会在编译前失败 ——
+（tag / `tauri.conf.json` / `Cargo.toml` / `package.json`，另核 `Cargo.lock`），不一致会在编译前失败 ——
 用 `bun run upgrade <patch|minor|major|版本号>` 一次改齐（默认提交并打标签，加 `--push` 才推远端）。
+
+推标签发布的是一份**正式** Release（不是草稿）：应用里的「检查更新」只认 `/releases/latest`，
+草稿对更新通道完全不可见。每个平台只放一种安装包（nsis `.exe` / `.dmg` / `.deb`），
+外加一份 `SHA256SUMS` 供应用下载后校验。正文由 `scripts/release-notes.mjs` 从提交标题生成
+（只收 `feat` / `fix` / `perf`），`<!-- installers -->` 之后是安装包文件表，应用只展示它之前的部分。
+手动触发默认 `dry-run`（只出 artifact 不发版），填 `vX.Y.Z` 才发。
 
 其他环境坑见 [README.md](README.md) 的「环境说明」。
 
@@ -81,6 +87,7 @@ CI 打包在 [.github/workflows/build-installers.yml](.github/workflows/build-in
 | **改「Anthropic prompt cache 断点注入」** | `protocol/shared/prompt_cache.rs`（纯 JSON 处理，客户端已有断点就整体不碰）→ 只在 `pipeline/outbound.rs::try_outbound` 的**跨协议转 Anthropic** 分支调用，开关是 `AppSettings::prompt_cache_injection` |
 | **改「中断 / 中断并重试一条进行中的请求」** | 控制通道在 `traffic/control.rs`（信号 + 已试过的渠道），挂在 `InflightStore` 的底账条目上随请求生灭；命令是 `commands/logs.rs::interrupt_inflight_request`。打断点只有两处，**别再加第三处**：等响应头的那一段在 `pipeline/outbound.rs::try_outbound` 围着 `dial` 的 `select!` 里，已经出字节之后换成 `gateway/stream.rs::StreamRestart`（把新一次请求的字节接到同一条下游流上，判据是「没解出过增量、且已发字节停在 SSE 块边界」）。重试是**整条请求重来**（新 `request_id`、新日志行），旧的那条记 499；`RequestStarted.retry_of` 让前端把弹窗跟过去 |
 | **改「超时」** | 四段各有各的，别合并：`headers_timeout_ms`（发出 → **响应头**，超时归 `UpstreamError::Deadline`，可重试 → 自动换候选渠道，实现在 `pipeline/outbound.rs::with_deadline`）/ `first_byte_timeout_ms`（响应头 → 首字节，`gateway/stream.rs::StreamTimeouts`）/ `idle_timeout_ms`（chunk 之间）/ `request_timeout_ms`（非流式整体；`dial` 在非流式下会把正文一起读完，所以它套在同一个地方）。后两个**从响应头才起表**是曾经的坑：中转站排队时连响应头都不给，那段时间只剩渠道 `timeout_ms` 兜底，而它按分钟配 |
+| **改「应用更新」** | 查 / 下 / 校验 / 装在 `update/mod.rs`，GitHub 加速站与多源抢响应头在 `update/mirrors.rs`，命令在 `commands/update.rs`（`check_update` / `apply_update` / `cancel_update_download`），前端 `src/lib/updater.ts` + `src/components/layout/UpdateNotice.tsx` + 设置页「应用更新」卡片。**镜像前缀表只在 `update/mirrors.rs::GITHUB_ACCELS` 一处**；两个开关是 `auto_check_update` / `use_github_mirror`。下载完按 Release 里的 `SHA256SUMS` 校验（发布流水线生成），对不上不装。启动后自动检查只发 `apilot://update-available` 事件挂提示，**不自动安装** |
 | **改「请求回放 / A-B 对比」** | `replay.rs`（解码捕获 → 换渠道/模型 → 非流式重发）+ `commands/replay.rs`。走 `upstream/oneshot.rs::send_on`，**不写日志、不计费、不查缓存**；目标渠道选「自动」时由 `resolve_provider` 按**模型策略 > 原渠道（若声明了该模型）> 候选渠道**选，别退回"无脑沿用原渠道"——只改目标模型时那会打到一个不服务它的地址上。对比 UI 在 `src/components/traffic/ReplayDialog.tsx` |
 | **改「指纹检测 / 两级样本库」** | 算法在 `fingerprint/`（移植 lm-detector：`codec` → `parse/features` → `positional` → `ranker` → `analyze`）；本地样本是**独立 kNN 证据层**（`fingerprint/local.rs`），**不修改**官方冻结检测器。参考库加载/远端更新在 `fingerprint/mod.rs::FingerprintEngine`；命令在 `commands/fingerprint.rs`；样本与检测记录在 `storage/fingerprint.rs`；前端 `src/pages/SamplesPage.tsx` + `src/components/providers/FingerprintDialog.tsx`（单模型）、`FingerprintBatchDialog.tsx`（多模型批量，模型并发可配置）、`FingerprintResultView.tsx`（结果/入库）。数据更新用 `bun run fingerprint:vendor`，golden fixtures 用 `bun run fingerprint:fixtures`，许可见 `THIRD_PARTY_NOTICES.md` |
 | **改「捕获存储 / 保留条数 / 空间回收」** | 压缩格式与读写都在 `storage/pack.rs`（`APZ1` 魔数 + zstd，旧行无魔数原样读）；`storage/logs.rs` 的 `save_capture` / `get_detail` / `fetch_payloads` 负责压/解；`payload_bytes` 记解压后大小供表达式预算用。保留有**两把锁**：条数（`capture_max_entries`）在**流式与非流式两条收尾**都要调 `prune_captures`；天数（`log_retention_days`，0 = 不限）由 `shell.rs::prune_history` 每 10 分钟清明细 + 捕获，改设置时立刻跑一次。数据库用 `auto_vacuum=incremental`，删除后 `db::reclaim_space` 才真正缩文件 |

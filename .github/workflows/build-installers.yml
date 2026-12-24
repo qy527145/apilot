@@ -1,75 +1,138 @@
-name: 构建安装包
+name: 构建与发布
 
-# 只在「人主动发起」时跑：推 v* 标签，或在 Actions 页面手动触发。
-# 不挂 push/PR —— 三平台全量构建要几十分钟，日常提交不值得付这个成本。
+# 发版：三台构建机各跑一次 `tauri build`，Release 里放三个安装包 + 一份校验清单。
 #
-#   推 tag v0.2.0  → 三平台打包，安装包挂到一个**草稿** Release（要人点一下才对外可见）
-#   手动 dispatch  → 三平台打包，产物作为 workflow artifact 供下载自取
+#   Windows               → NSIS `.exe`
+#   macOS (Apple Silicon) → `.dmg`
+#   Linux (x86_64)        → `.deb`
 #
-# 三个平台各在自己的 runner 上**本机**编译，所以 scripts/build.mjs 的交叉编译分支在这里
-# 用不上（那是给「在 macOS 上出 Windows 包」准备的），CI 与本地走的是同一条 `tauri build`。
+# 触发：
+#   - 推 `v*` tag（`bun run upgrade patch --push` 会连提交带标签推上去）
+#   - 手动：Actions → 构建与发布 → Run workflow。tag 填 `v0.2.3` 就按它发版，
+#     保持默认的 `dry-run` 则只构建、产物作为 workflow artifact 供下载，不碰 Release。
+#
+# 为什么不挂 push / PR：三平台全量构建要几十分钟，日常提交不值得付这个成本。
+#
+# 为什么发布的是**正式** Release 而不是草稿：应用里的「检查更新」只认
+# `/releases/latest`（GitHub 对草稿与预发布都不返回），草稿发出去等于这一版
+# 对更新通道完全不可见。发出来之前自己先在 Releases 页面看一眼就行 ——
+# 这一步不值得在流水线里再加一道人工确认。
+
 on:
-  workflow_dispatch:
   push:
-    tags: ['v*']
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（如 v0.2.3）；填 dry-run 只构建不发版"
+        required: true
+        default: dry-run
+        type: string
 
 # 建 Release、传资产要写权限，其余一律不给。
 permissions:
   contents: write
 
+concurrency:
+  # 同一个 tag 的多次发布串行化：两个 run 同时建 Release 会互相踩。
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
-  verify:
-    name: 校验版本号
+  plan:
+    name: 确定版本
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      # 版本号散在四处：tag、tauri.conf.json（决定安装包文件名）、Cargo.toml（进二进制）、
-      # package.json。对不上就会产出「标签写 v0.2.0、文件名叫 0.1.0」的 Release，事后极难解释，
-      # 所以宁可在这里失败 —— 校验只花十几秒，排在几十分钟的编译之前。
+      # 版本号散在四处：tag、tauri.conf.json（决定安装包文件名）、Cargo.toml（进二进制，
+      # 界面显示的版本来自它）、package.json。还有 Cargo.lock 里的根包 —— 漏掉它，
+      # 发版后下一次 cargo build 会顺手改工作区，变成「没动代码却是脏的」。
       #
-      # 条件写在 step 上而不是 job 上：job 被 skip 会让 needs 它的 build 一起被 skip
-      # （依赖被跳过时依赖方也跳过），那样手动触发就一个包都不会出。
-      - name: tag 与三处版本号必须一致
-        if: github.ref_type == 'tag'
+      # 对不上就会产出「标签写 v0.2.3、文件名叫 0.2.2」的 Release，事后极难解释，
+      # 所以宁可在这里失败 —— 校验只花十几秒，排在几十分钟的编译之前。
+      - id: v
         shell: bash
         run: |
-          tag="${GITHUB_REF_NAME#v}"
+          set -euo pipefail
           conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          cargo=$(awk -F'"' '/^version *=/{print $2; exit}' src-tauri/Cargo.toml)
           pkg=$(node -p "require('./package.json').version")
-          echo "tag=v$tag  tauri.conf.json=$conf  Cargo.toml=$cargo  package.json=$pkg"
+          cargo=$(awk -F'"' '/^version *=/{print $2; exit}' src-tauri/Cargo.toml)
+          lock=$(awk -F'"' '/^\[\[package\]\]/{p=0} /^name = "apilot"$/{p=1; next} p && /^version = /{
+                   print $2; exit
+                 }' src-tauri/Cargo.lock)
 
-          bad=""
-          [ "$conf"  = "$tag" ] || bad="$bad  src-tauri/tauri.conf.json($conf)"
-          [ "$cargo" = "$tag" ] || bad="$bad  src-tauri/Cargo.toml($cargo)"
-          [ "$pkg"   = "$tag" ] || bad="$bad  package.json($pkg)"
-          if [ -n "$bad" ]; then
-            echo "::error::tag v$tag 与仓库里的版本号不一致：$bad 。先统一版本号再重打标签。"
-            exit 1
+          # 手动触发用表单里的 tag；推 tag 触发用 ref_name。
+          input='${{ github.event.inputs.tag }}'
+          if [ "$input" = "dry-run" ]; then
+            # 只构建不发版：tag 无意义，按当前版本号凑一个（不校验也不使用）。
+            tag="v$conf"
+            publish=false
+          elif [ -n "$input" ]; then
+            tag="$input"
+            publish=true
+          else
+            tag="$GITHUB_REF_NAME"
+            publish=true
           fi
+
+          version="${tag#v}"
+          echo "tag=$tag version=$version tauri.conf=$conf cargo=$cargo package.json=$pkg Cargo.lock=$lock publish=$publish"
+
+          if [ "$publish" = "true" ]; then
+            bad=""
+            [ "$conf"  = "$version" ] || bad="$bad  src-tauri/tauri.conf.json($conf)"
+            [ "$cargo" = "$version" ] || bad="$bad  src-tauri/Cargo.toml($cargo)"
+            [ "$pkg"   = "$version" ] || bad="$bad  package.json($pkg)"
+            [ "$lock"  = "$version" ] || bad="$bad  src-tauri/Cargo.lock($lock)"
+            if [ -n "$bad" ]; then
+              echo "::error::tag $tag 与仓库里的版本号不一致：$bad 。先跑 bun run upgrade 统一版本号。"
+              exit 1
+            fi
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   build:
     name: 打包 ${{ matrix.label }}
-    needs: verify
+    needs: plan
     strategy:
       # 一个平台失败不该顺手取消其余平台 —— 一次跑完看到全部结果，比失败即停省事。
       fail-fast: false
       matrix:
         include:
-          # 只出 Apple Silicon 的包。要连 Intel Mac 一起支持，见下面 tauri-action 那步的注释。
-          - platform: macos-latest
+          # 每个平台**只要一种安装包**：应用更新按扩展名挑（.exe / .dmg / .deb），
+          # Release 里多出来的 msi / rpm / AppImage 只会让人犹豫该下哪个。
+          # 要连 Intel Mac 一起支持：给 macOS 那行加 `--target universal-apple-darwin`，
+          # 并给 rust-toolchain 那步加 targets: aarch64-apple-darwin,x86_64-apple-darwin。
+          - os: windows-latest
+            label: Windows (x64)
+            bundles: nsis
+            ext: exe
+          - os: macos-latest
             label: macOS (arm64)
+            bundles: dmg
+            ext: dmg
           # 固定 24.04 而不是 ubuntu-latest：apt 包名会随 Ubuntu 版本变（libappindicator3-dev
           # 在 24.04 已被 libayatana-appindicator3-dev 取代），跟着 latest 漂会某天突然构建失败。
-          - platform: ubuntu-24.04
+          - os: ubuntu-24.04
             label: Linux (x86_64)
-          - platform: windows-latest
-            label: Windows (x64)
-    runs-on: ${{ matrix.platform }}
+            bundles: deb
+            ext: deb
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Tauri 在 Linux 上动态链接 webkit2gtk，这些库 runner 镜像里没有，缺一个都会在编译中途报错。
       - name: 装 Linux 系统依赖
@@ -92,83 +155,168 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      # 打包交给 tauri-action 而不是 `bun run build`：
-      #   - 每个 runner 都是目标平台本机，build.mjs 里「本机还是交叉」的分支在这里是恒等变换；
-      #   - 动作知道产物落在哪（bundle/macos/*.dmg、bundle/nsis/*-setup.exe …），能直接传成制品。
-      # 不写 tauriScript：动作自己认 bun.lock（utils.ts 里 bun.lockb / bun.lock 都查）→ 跑 `bun tauri`。
-      # 它还会替我们置 TAURI_BUNDLER_DMG_IGNORE_CI，免得 dmg 打包在 CI 里去找 Finder。
+      # 前端由 tauri.conf.json 的 beforeBuildCommand 自己构建（`bun run build:web`），
+      # 不用另跑一次。
+      #
+      # Windows 上 tauri-bundler 打包前会从 GitHub 下载 NSIS 工具链并校验 SHA1。
+      # GitHub 的 release 资源偶尔返回截断的内容或错误页，直接报
+      # `hash mismatch of downloaded file` 把整个发版打挂。重跑一次即可：cargo 产物
+      # 已有缓存，第二次只重新打包，不重新编译。
       - name: 打包
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 目前没有签名：macOS 的 dmg 未公证、Windows 的 exe 无代码签名，用户首次打开会看到
-          # 「未知开发者」提示（macOS 上右键 → 打开可绕过）。要签名就往仓库 secrets 里加
-          # APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD / APPLE_SIGNING_IDENTITY / APPLE_ID /
-          # APPLE_PASSWORD / APPLE_TEAM_ID，Tauri 见到这些环境变量会自动签名 + 公证。
-        with:
-          # 只构建 + 上传 workflow artifact，**Release 由下面的 publish job 挂**。
-          # 不用这个动作自带的 Release 那套（tagName/releaseName/releaseDraft）：它的 tagName 为空时
-          # 只打一行 "skipping all uploads" 就正常结束，步骤仍然是绿的 —— 出问题没有任何信号。
-          # 换成显式步骤后，每一步都留在日志里，失败即红。
-          uploadWorkflowArtifacts: true
-          # 想要 Intel Mac 的包：给 macOS 那行加 `args: --target universal-apple-darwin`，
-          # 并给上面 rust-toolchain 那步加 `targets: aarch64-apple-darwin,x86_64-apple-darwin`。
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Windows 的 tauri 缓存目录在 %LOCALAPPDATA%\tauri，其他平台在 ~/.cache/tauri。
+          cache="$HOME/.cache/tauri"
+          if [ -n "${LOCALAPPDATA:-}" ] && command -v cygpath >/dev/null 2>&1; then
+            cache="$(cygpath -u "$LOCALAPPDATA")/tauri"
+          fi
+          for attempt in 1 2 3; do
+            if bun x tauri build --bundles ${{ matrix.bundles }}; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::打包失败（第 $attempt 次），清掉 tauri 工具缓存后重试"
+              rm -rf "$cache"
+              sleep $((attempt * 5))
+            fi
+          done
+          echo "::error::打包重试 3 次仍然失败"
+          exit 1
 
-  # 单开一个 job 而不是让三个平台各自往 Release 里塞：谁先构建完谁建 Release 会打架，
-  # 而且失败会散落在三个 job 里。这里等三个平台全部成功再一次性挂上去，日志只有一份。
-  publish:
-    name: 挂到草稿 Release
-    needs: build
-    # 只有推标签才发版；手动触发只出 artifact，不碰 Release。
-    if: github.ref_type == 'tag'
+      - name: 收集安装包
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/installers"
+          mkdir -p "$stage"
+          find src-tauri/target/release/bundle -type f -name '*.${{ matrix.ext }}' -exec cp {} "$stage"/ \;
+          ls -l "$stage"
+          # 一个都没有说明打包静默失败了，别让后面建出一个空 Release。
+          test -n "$(ls -A "$stage")"
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.os }}
+          path: ${{ runner.temp }}/installers/*
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: 取回三个平台刚上传的制品
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # 更新说明要从「上一个 tag 到这一个 tag」的提交里生成，浅克隆看不到。
+          fetch-depth: 0
+
+      - name: 安装 Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: 取回三个平台的安装包
         uses: actions/download-artifact@v8
         with:
-          path: bundles
+          pattern: installers-*
+          path: dist-installers
+          merge-multiple: true
 
-      # 这一步刻意**不用** ${{ github.ref_name }} 之类的表达式取值，而是读 runner 注入的
-      # GITHUB_REF_NAME / GITHUB_REPOSITORY：同样是取 tag，shell 变量这条路有本次运行的证据
-      # （verify 那个 step 就是靠 ${GITHUB_REF_NAME#v} 取到 0.1.0 并通过的）。
-      - name: 建/更新草稿 Release 并挂上安装包
+      - name: 三种安装包缺一不可
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          repo="$GITHUB_REPOSITORY"
-          tag="$GITHUB_REF_NAME"
+          ls -l dist-installers
+          for ext in exe dmg deb; do
+            if ! ls dist-installers/*."$ext" >/dev/null 2>&1; then
+              echo "::error::缺少 .$ext 安装包"
+              exit 1
+            fi
+          done
 
-          # 不用 `gh release upload <tag>`：草稿用 tag 查不到（REST 的 getReleaseByTag 对草稿
-          # 返回 404，gh 于是报 release not found），所以先按 tag 在 Release 列表里找 id，
-          # 之后一律按 id 操作。列表只查第一页 —— 这个仓库远到不了 100 个 Release。
-          id=$(gh api "repos/$repo/releases?per_page=100" \
-                 -q "[.[] | select(.tag_name == \"$tag\") | .id] | first // empty")
+      - name: 生成安装包校验清单
+        # 应用下载完安装包会按这份清单校验 SHA256（见 src-tauri/src/update/mod.rs 的 verify）。
+        # 清单和安装包在同一个 Release 里，挡住的是「传输途中被替换 / 加速站缓存了
+        # 错误内容」，不是「仓库被攻破」—— 后者要靠 Release 签名与分支保护。
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-installers
+          # 只校验三个安装包，不把清单自己算进去。
+          sha256sum *.exe *.dmg *.deb > SHA256SUMS
+          cat SHA256SUMS
 
-          if [ -z "$id" ]; then
-            echo "没有 tag=$tag 的 Release，建一个草稿。"
-            # 草稿：推完标签还要人去 Release 页面点「发布」。想推完就公开，把 draft 改成 false。
-            id=$(gh api -X POST "repos/$repo/releases" \
-                   -f tag_name="$tag" -f name="Apilot $tag" \
-                   -F draft=true -F generate_release_notes=true -q .id)
-          else
-            echo "复用已有 Release id=$id。"
-          fi
+      - name: 建 Release 并上传安装包
+        env:
+          # 优先用 PAT：仓库若把默认 GITHUB_TOKEN 限制成只读，workflow token 建
+          # Release 会被拒（403 Resource not accessible by integration）。配一个
+          # 带 repo 权限的 secrets.RELEASE_TOKEN 就能绕开；没配就退回 GITHUB_TOKEN。
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          # 只挑安装包本体：darwin 的 app 制品是整棵 .app 目录树，全传上去会变成几千个资产。
-          mapfile -t files < <(find bundles -type f \
-            \( -iname '*.dmg' -o -iname '*.msi' -o -iname '*.exe' \
-               -o -iname '*.deb' -o -iname '*.rpm' -o -iname '*.appimage' \) | sort)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::bundles/ 里一个安装包都没找到，不建空 Release。"
+          # 手动触发时 tag 必须已经存在：`gh release create` 会顺手在默认分支上
+          # 现建一个 tag，于是「发的是哪个提交」和用户以为的不是一回事。
+          git rev-parse --verify "refs/tags/$TAG" >/dev/null || {
+            echo "::error::仓库里没有 tag $TAG。先 bun run upgrade 打标签并推送，再手动触发。"
             exit 1
-          fi
-          printf '找到 %d 个安装包：\n' "${#files[@]}"
-          printf '  %s\n' "${files[@]}"
+          }
 
-          for file in "${files[@]}"; do
+          exe=$(cd dist-installers && ls *.exe)
+          dmg=$(cd dist-installers && ls *.dmg)
+          deb=$(cd dist-installers && ls *.deb)
+
+          # 正文 = 更新说明 + 安装包文件表。更新说明由提交标题生成（feat / fix /
+          # perf），应用里的「更新内容」读的就是它；`<!-- installers -->` 是分界，
+          # 应用只展示它之前的部分（与 src-tauri/src/update/mod.rs 的 INSTALLERS_MARK 一致）。
+          #
+          # 幂等：重跑同一个 tag 时写回正文并覆盖附件，而不是失败 —— 所以在 Release
+          # 页面上手改过的正文会被盖掉，要改说明就改提交标题或 docs/releases/<tag>.md。
+          notes="$RUNNER_TEMP/notes.md"
+          bun run scripts/release-notes.mjs "$TAG" > "$notes"
+          cat >> "$notes" <<EOF
+
+          <!-- installers -->
+          ## 安装包
+
+          | 平台 | 文件 |
+          | ---- | ---- |
+          | Windows | \`$exe\` |
+          | macOS (Apple Silicon) | \`$dmg\` |
+          | Linux (x86_64) | \`$deb\` |
+
+          下载后可用同页的 \`SHA256SUMS\` 校验。
+          EOF
+
+          repo="$GITHUB_REPOSITORY"
+
+          # 按 tag 在列表里找 id，而不是 `gh release view $TAG`：草稿用 tag 查不到
+          # （REST 的 getReleaseByTag 对草稿返回 404），而这个仓库以前发过草稿，
+          # 同一个 tag 重跑时很可能正撞上其中一个。列表只查第一页 —— 远到不了 100 个。
+          id=$(gh api "repos/$repo/releases?per_page=100" \
+                 -q "[.[] | select(.tag_name == \"$TAG\") | .id] | first // empty")
+          body=$(cat "$notes")
+
+          if [ -n "$id" ]; then
+            echo "Release $TAG 已存在（id=$id），覆盖正文并**发布**它"
+            # `-F draft=false`：之前若是草稿，这一步把它转正 —— 草稿对
+            # /releases/latest 不可见，应用里的检查更新就永远看不到这一版。
+            gh api -X PATCH "repos/$repo/releases/$id" \
+              -f name="Apilot $VERSION" -f body="$body" -F draft=false >/dev/null
+          else
+            # 带着 tag 建：tag 已经由 `bun run upgrade` 建好并推送，不会现造一个。
+            id=$(gh api -X POST "repos/$repo/releases" \
+                   -f tag_name="$TAG" -f name="Apilot $VERSION" \
+                   -f body="$body" -F draft=false -q .id)
+          fi
+
+          for file in dist-installers/*; do
             name=$(basename "$file")
             # 同名资产先删后传：同一个标签重跑时，GitHub 对重名资产返回 422。
             old=$(gh api "repos/$repo/releases/$id/assets?per_page=100" \
@@ -180,10 +328,10 @@ jobs:
               -H "Content-Type: application/octet-stream" \
               --data-binary @"$file" \
               "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$name" >/dev/null
-            echo "已挂上 $name（$(du -m "$file" | cut -f1) MB）"
+            echo "已挂上 $name"
           done
 
           echo "=== Release 现状 ==="
-          gh api "repos/$repo/releases/$id" -q '"tag=\(.tag_name)  draft=\(.draft)  资产 \(.assets | length) 个"'
+          gh api "repos/$repo/releases/$id" \
+            -q '"tag=\(.tag_name)  draft=\(.draft)  资产 \(.assets | length) 个"'
           gh api "repos/$repo/releases/$id/assets?per_page=100" -q '.[] | "  \(.name)  \(.size/1048576|floor) MB"'
-          echo "草稿要点「发布」才对用户可见：https://github.com/$repo/releases"

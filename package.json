@@ -13,6 +13,7 @@
     "fingerprint:vendor": "bun scripts/vendor-fingerprint.mjs",
     "fingerprint:fixtures": "bun scripts/generate-fingerprint-fixtures.mjs",
     "upgrade": "bun scripts/upgrade.mjs",
+    "release:notes": "bun scripts/release-notes.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

@@ -316,7 +316,7 @@ if (noGit) {
     // 这一步之后 CI 会开始三平台打包，几十分钟量级。
     gitOk(['push', 'origin', 'HEAD', tag]);
     console.log(`[upgrade] 已推送 HEAD 与 ${tag}，CI 开始三平台打包。`);
-    console.log('[upgrade] 构建完会挂到一个**草稿** Release，要点「发布」才对用户可见。');
+    console.log('[upgrade] 构建完会直接发布 Release；已装旧版的用户会在应用里看到更新提示。');
   } else {
     console.log(`\n[upgrade] 还没推远端。确认无误后：git push origin HEAD ${tag}`);
     console.log('[upgrade] 推上去会触发三平台打包（CI 会先校验版本号，四处对不上就失败）。');

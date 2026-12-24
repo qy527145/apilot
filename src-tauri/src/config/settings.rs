@@ -568,6 +568,19 @@ pub struct AppSettings {
     /// 文本增量可能把一个词切成两半 —— 跨 chunk 的模式匹配要自己处理。
     #[serde(default)]
     pub response_delta_script: String,
+
+    /// 启动后自动检查新版本。默认开。
+    ///
+    /// 发现新版只在界面顶部挂一条提示，**不会**自己下载或安装 —— 装不装由用户点。
+    #[serde(default = "default_true_setting")]
+    pub auto_check_update: bool,
+
+    /// 查更新 / 下载安装包时允许走 GitHub 加速站（gh-proxy 等）。
+    ///
+    /// 默认开 —— 国内网络直连 `api.github.com` 经常整段不通，关着等于每次启动都
+    /// 默默等一轮超时。关掉只试官方源，适合已配全局代理、或对镜像来源有顾虑的用户。
+    #[serde(default = "default_true_setting")]
+    pub use_github_mirror: bool,
 }
 
 /// 接管时对客户端模型配置做什么。
@@ -798,6 +811,8 @@ impl Default for AppSettings {
             request_script: String::new(),
             response_script: String::new(),
             response_delta_script: String::new(),
+            auto_check_update: true, // 只提示不自动装，默认开着没有副作用
+            use_github_mirror: true, // 国内直连 api.github.com 经常不通
         }
     }
 }

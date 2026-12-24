@@ -372,6 +372,10 @@ export interface AppSettings {
    * 文本增量可能把一个词切成两半。
    */
   response_delta_script: string;
+  /** 启动后自动检查新版本。默认开；只提示，不自动下载安装。 */
+  auto_check_update: boolean;
+  /** 查更新 / 下载安装包时允许走 GitHub 加速站。默认开。 */
+  use_github_mirror: boolean;
 }
 
 /* ------------------------------ 路由规则 ------------------------------ */
@@ -1173,6 +1177,49 @@ export interface AppInfo {
   started_at: number;
 }
 
+/* ------------------------------ 应用更新 ------------------------------ */
+
+/** GitHub Release 里挑出来的那个安装包（后端 `update::ReleaseInfo`）。 */
+export interface ReleaseInfo {
+  /** `v0.2.3`。 */
+  tag: string;
+  /** 去掉 `v` 的版本号。 */
+  version: string;
+  /** Release 页面，界面上的「更新说明」跳这里。 */
+  html_url: string;
+  /** 这一版的更新说明（Markdown）。空串 = 没有，界面只给 Release 链接。 */
+  notes: string;
+  /** 安装包文件名，如 `Apilot_0.2.3_aarch64.dmg`。 */
+  asset_name: string;
+  /** 下载地址（后端按仓库名拼出来的，前端只回显，不能改）。 */
+  asset_url: string;
+  asset_size: number;
+  /**
+   * `SHA256SUMS` 的下载地址。后端下载完会按它校验安装包，对不上就不装。
+   * 早期发布的 Release 里没有这份资产，此时是空串（跳过校验）。
+   */
+  checksums_url: string;
+}
+
+export interface UpdateCheck {
+  has_update: boolean;
+  /** 当前运行的版本。 */
+  current: string;
+  /** 有新版时才有；没有新版时是 `null`。 */
+  release: ReleaseInfo | null;
+}
+
+/** 更新进行到哪一步（`apilot://update-progress` 事件的载荷）。 */
+export interface UpdateProgress {
+  /**
+   * `downloading` 带字节数；`installing` / `restarting` 不带。
+   * 界面按它切换文案：下载时显示进度，之后只显示「正在安装 / 即将重启」。
+   */
+  phase: "downloading" | "installing" | "restarting";
+  downloaded?: number;
+  total?: number | null;
+}
+
 export interface ProviderModel {
   model: string;
   upstream_model?: string | null;
@@ -1595,6 +1642,18 @@ export const FINGERPRINT_REMOTE_BASE =
 export const api = {
   /* ---- app / settings ---- */
   appInfo: () => call<AppInfo>("app_info"),
+
+  /* ---------------------------- 应用更新 ---------------------------- */
+  /** 查最新 Release。没有新版时 `hasUpdate` 为 false、`release` 为 null。 */
+  checkUpdate: () => call<UpdateCheck>("check_update"),
+  /**
+   * 一键更新：查 → 下 → 校验 → 装 → 自动重启。进度走 `apilot://update-progress`。
+   *
+   * **正常情况下不会返回** —— 后端装完就让进程退出、拉起新版（窗口先一步没了）。
+   * 只有失败才 reject。
+   */
+  applyUpdate: () => call<void>("apply_update"),
+  cancelUpdateDownload: () => call<void>("cancel_update_download"),
   getSettings: () => call<AppSettings>("get_settings"),
   updateSettings: (settings: AppSettings) =>
     call<AppSettings>("update_settings", { settings }),
