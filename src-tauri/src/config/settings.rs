@@ -461,6 +461,13 @@ pub struct AppSettings {
     /// 真正的状态以操作系统里的启动项为准，命令层读取时会用实际值覆盖它。
     #[serde(default)]
     pub autostart_app: bool,
+    /// 关闭窗口时隐藏到系统托盘继续在后台运行，而不是退出进程。
+    ///
+    /// 网关是「客户端在背后一直用」的服务，用户点叉往往只是不想再看着窗口。
+    /// 默认关：关着时行为与引入这个开关之前一致（关窗口即退出），
+    /// 不会在用户没选过的情况下悄悄留一个后台进程。
+    #[serde(default)]
+    pub close_to_tray: bool,
 
     /// 局域网访问。默认关 —— 关着只绑回环，别的机器连不上。
     ///
@@ -787,6 +794,7 @@ impl Default for AppSettings {
             listen_port: DEFAULT_PORT,
             autostart_gateway: true,
             autostart_app: false,
+            close_to_tray: false,
             allow_lan: false,           // 默认只服务本机
             allow_browser_origins: true, // 公网网页客户端指向本机是最常见的用法
 
@@ -983,6 +991,8 @@ mod tests {
         assert_eq!(s.listen_port, DEFAULT_PORT);
         assert_eq!(s.listen_host, "127.0.0.1");
         assert!(s.autostart_gateway);
+        // 老存档里没有这个字段，反序列化后必须是「关」而不是把应用留在后台。
+        assert!(!s.close_to_tray);
     }
 
     #[tokio::test]

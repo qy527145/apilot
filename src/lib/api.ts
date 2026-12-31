@@ -322,6 +322,8 @@ export interface AppSettings {
   autostart_gateway: boolean;
   /** 登录系统时自动启动 Apilot。真实状态以操作系统启动项为准。 */
   autostart_app: boolean;
+  /** 关闭窗口时隐藏到系统托盘继续在后台运行，而不是退出进程。 */
+  close_to_tray: boolean;
   /** 局域网访问。默认关 —— 关着只绑回环。 */
   allow_lan: boolean;
   /**

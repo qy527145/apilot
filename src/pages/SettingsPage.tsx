@@ -186,6 +186,19 @@ export default function SettingsPage() {
               </div>
               <div className="flex items-center justify-between rounded-md border px-3 py-2">
                 <div>
+                  <Label>关闭窗口时最小化到托盘</Label>
+                  <p className="text-muted-foreground text-xs">
+                    打开后点关闭按钮只把窗口藏到系统托盘，网关继续在后台运行；
+                    从托盘菜单可以重新打开窗口或彻底退出。关闭此项时，关闭窗口即退出 Apilot。
+                  </p>
+                </div>
+                <Switch
+                  checked={form.close_to_tray}
+                  onCheckedChange={(v) => set("close_to_tray", v)}
+                />
+              </div>
+              <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                <div>
                   <Label>允许局域网访问</Label>
                   <p className="text-muted-foreground text-xs">
                     关闭时只绑定本机（127.0.0.1），同一局域网内的其他设备连不上。

@@ -17,6 +17,7 @@ mod shell;
 mod storage;
 mod takeover;
 mod traffic;
+mod tray;
 mod update;
 mod upstream;
 mod util;
@@ -42,6 +43,9 @@ pub fn run() {
             let handle = app.handle().clone();
             let shell = tauri::async_runtime::block_on(AppShell::bootstrap(handle))?;
             app.manage(shell.clone());
+
+            // 开关打开才建托盘图标；关闭时不在菜单栏多挂东西。
+            tray::sync(app.handle(), shell.settings().close_to_tray);
 
             // 工具统计上线之前就存在的捕获，一次性补进统计表（见函数注释）。
             //
@@ -209,6 +213,24 @@ pub fn run() {
             // --- 回放 / A-B 对比 ---
             commands::replay::replay_request,
         ])
+        .on_window_event(|window, event| {
+            // 关窗口默认是退出应用（会走到下面 ExitRequested 清理）；开了
+            // close_to_tray 就改成藏到托盘，网关继续在后台服务客户端。
+            // 只拦主窗口：将来加了别的窗口不该被一并吞掉。
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
+                if let Some(shell) = window.app_handle().try_state::<Arc<AppShell>>() {
+                    if shell.settings().close_to_tray {
+                        api.prevent_close();
+                        if let Err(e) = window.hide() {
+                            tracing::warn!("隐藏到托盘失败: {e}");
+                        }
+                    }
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
@@ -221,6 +243,15 @@ pub fn run() {
                         shell.shutdown().await;
                     });
                 }
+            }
+            // macOS 下窗口被藏起来后，点 Dock 图标会触发 Reopen；这里把它端回来。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                tray::show_main(app);
             }
         });
 }

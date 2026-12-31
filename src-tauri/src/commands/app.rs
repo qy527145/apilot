@@ -79,6 +79,11 @@ pub async fn update_settings(
 
     shell.update_settings(next.clone()).await?;
 
+    // 托盘开关立即生效：打开就建图标、关掉就收走，不用重启应用。
+    if before.close_to_tray != next.close_to_tray {
+        crate::tray::sync(&app, next.close_to_tray);
+    }
+
     // 接管策略 / 模型策略变了，已接管的客户端得按新策略重写一遍 —— 界面上没有第二个
     // 「接管」按钮（已接管的行显示的是「还原」），不在这里落地就等于没有补救手段。
     // 换地址那条走下面的 rebind → `serve_on`，不归这里。
